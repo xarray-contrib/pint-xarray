@@ -5,6 +5,8 @@ What's new
 0.6.2 (*unreleased*)
 --------------------
 
+- Preserve coordinate units when renaming dataset variables or dimensions with quantified indexes.
+
 0.6.1 (23 Mar 2026)
 -------------------
 - Properly rename the coordinate units (:pull:`351`).

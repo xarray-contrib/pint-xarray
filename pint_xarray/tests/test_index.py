@@ -271,6 +271,35 @@ def test_rename(name_dict, dims_dict):
     assert actual.equals(expected)
 
 
+def test_dataset_rename_preserves_units_across_indexes():
+    dataset = xr.Dataset(
+        {"temperature": ("x", [10, 20], {"units": "K"})},
+        coords={
+            "x": ("x", [1, 2], {"units": "s"}),
+            "y": ("y", [3, 4], {"units": "m"}),
+            "height": ("x", [5, 6], {"units": "m"}),
+        },
+    ).pint.quantify()
+
+    renamed = dataset.rename(temperature="reading", x="time", height="altitude")
+
+    assert renamed.xindexes["time"].units == {"time": ureg.s}
+    assert renamed.xindexes["y"].units == {"y": ureg.m}
+    assert renamed.altitude.pint.units == ureg.m
+    assert renamed.reading.pint.units == ureg.K
+    assert renamed.sel(time=2000 * ureg.ms).reading.pint.magnitude == 20
+
+
+def test_dataset_rename_dims_preserves_index_units():
+    dataset = xr.Dataset(coords={"x": ("x", [1, 2], {"units": "m"})}).pint.quantify()
+
+    renamed = dataset.rename_dims(x="position")
+
+    assert renamed.x.dims == ("position",)
+    assert renamed.xindexes["x"].units == {"x": ureg.m}
+    assert renamed.sel(x=200 * ureg.cm).x.pint.magnitude == 2
+
+
 @pytest.mark.parametrize("indexer", ([0], slice(0, 2)))
 def test_getitem(indexer):
     wrapped_index = PandasIndex(pd.Index([1, 2], name="y2"), dim="y")

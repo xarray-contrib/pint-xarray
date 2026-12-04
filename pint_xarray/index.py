@@ -112,7 +112,9 @@ class PintIndex(Index):
         return self._replace(self.index.roll(shifts))
 
     def rename(self, name_dict, dims_dict):
-        new_units = {new: self.units[old] for old, new in name_dict.items()}
+        new_units = {
+            name_dict.get(name, name): unit for name, unit in self.units.items()
+        }
         return self.__class__(
             index=self.index.rename(name_dict, dims_dict), units=new_units
         )
