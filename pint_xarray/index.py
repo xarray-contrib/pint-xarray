@@ -1,7 +1,7 @@
 import inspect
 
 from xarray import Variable
-from xarray.core.indexes import Index, PandasIndex
+from xarray.core.indexes import Index, IndexSelResult, PandasIndex
 
 from pint_xarray import conversion
 
@@ -63,7 +63,47 @@ class PintIndex(Index):
         converted_labels = conversion.convert_indexer_units(labels, self.units)
         stripped_labels = conversion.strip_indexer_units(converted_labels)
 
-        return self.index.sel(stripped_labels, **options)
+        result = self.index.sel(stripped_labels, **options)
+
+        if not result.indexes and not result.variables:
+            return result
+
+        grouped_indexes = {}
+        for name, index in result.indexes.items():
+            grouped_indexes.setdefault(id(index), (index, []))[1].append(name)
+
+        new_indexes = {}
+        for index, names in grouped_indexes.values():
+            index_units = {name: self.units.get(name) for name in names}
+            if isinstance(index, PintIndex) or all(
+                unit is None for unit in index_units.values()
+            ):
+                wrapped_index = index
+            else:
+                wrapped_index = self.__class__(index=index, units=index_units)
+
+            for name in names:
+                new_indexes[name] = wrapped_index
+
+        new_variables = {}
+        for name, var in result.variables.items():
+            unit = self.units.get(name)
+            if unit is None:
+                new_variables[name] = var
+            else:
+                data = conversion.array_attach_units(var.data, unit)
+                new_variables[name] = Variable(
+                    var.dims, data, attrs=var.attrs, encoding=var.encoding
+                )
+
+        return IndexSelResult(
+            dim_indexers=result.dim_indexers,
+            indexes=new_indexes,
+            variables=new_variables,
+            drop_coords=result.drop_coords,
+            drop_indexes=result.drop_indexes,
+            rename_dims=result.rename_dims,
+        )
 
     def isel(self, indexers):
         subset = self.index.isel(indexers)

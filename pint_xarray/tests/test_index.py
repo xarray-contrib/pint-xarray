@@ -2,10 +2,11 @@ import numpy as np
 import pandas as pd
 import pytest
 import xarray as xr
-from xarray.core.indexes import IndexSelResult, PandasIndex
+from xarray.core.indexes import IndexSelResult, PandasIndex, PandasMultiIndex
 
 from pint_xarray import unit_registry as ureg
 from pint_xarray.index import PintIndex
+from pint_xarray.tests.utils import assert_identical
 
 
 def indexer_equal(first, second):
@@ -145,6 +146,130 @@ def test_sel_nearest(labels, expected):
         indexer_equal(actual.dim_indexers[k], expected.dim_indexers[k])
         for k in expected.dim_indexers.keys()
     )
+
+
+def test_sel_multiindex_preserves_index_and_units():
+    midx = pd.MultiIndex.from_product([[1, 2], [10, 20]], names=["a", "b"])
+    wrapped = PandasMultiIndex(midx, dim="x")
+    index = PintIndex(
+        index=wrapped,
+        units={"x": None, "a": ureg.Unit("m"), "b": ureg.Unit("s")},
+    )
+
+    actual = index.sel({"a": ureg.Quantity(100, "cm")})
+
+    assert isinstance(actual, IndexSelResult)
+    assert actual.drop_coords == ["x"]
+    assert actual.drop_indexes == ["a"]
+    assert actual.rename_dims == {"x": "b"}
+
+    assert list(actual.indexes.keys()) == ["b"]
+    expected_index = PintIndex(
+        index=PandasIndex(pd.Index([10, 20], name="b"), dim="b"),
+        units={"b": ureg.Unit("s")},
+    )
+    assert isinstance(actual.indexes["b"], PintIndex)
+    assert actual.indexes["b"].equals(expected_index)
+
+    assert set(actual.variables.keys()) == {"a", "b"}
+    assert actual.variables["b"].equals(xr.Variable("b", ureg.Quantity([10, 20], "s")))
+    assert actual.variables["a"].equals(xr.Variable((), ureg.Quantity(1.0, "m")))
+
+
+def test_sel_multiindex_three_levels_shares_pint_index():
+    midx = pd.MultiIndex.from_product(
+        [[1, 2], [10, 20], [100, 200]], names=["a", "b", "c"]
+    )
+    wrapped = PandasMultiIndex(midx, dim="x")
+    index = PintIndex(
+        index=wrapped,
+        units={
+            "x": None,
+            "a": ureg.Unit("m"),
+            "b": ureg.Unit("s"),
+            "c": ureg.Unit("kg"),
+        },
+    )
+
+    actual = index.sel({"a": ureg.Quantity(100, "cm")})
+
+    assert set(actual.indexes.keys()) == {"x", "b", "c"}
+    remaining_index = actual.indexes["x"]
+    assert isinstance(remaining_index, PintIndex)
+    assert isinstance(remaining_index.index, PandasMultiIndex)
+    assert actual.indexes["b"] is remaining_index
+    assert actual.indexes["c"] is remaining_index
+    assert remaining_index.units == {
+        "x": None,
+        "b": ureg.Unit("s"),
+        "c": ureg.Unit("kg"),
+    }
+
+    assert actual.variables["a"].equals(xr.Variable((), ureg.Quantity(1.0, "m")))
+    assert actual.variables["b"].equals(
+        xr.Variable("x", ureg.Quantity([10, 10, 20, 20], "s"))
+    )
+    assert actual.variables["c"].equals(
+        xr.Variable("x", ureg.Quantity([100, 200, 100, 200], "kg"))
+    )
+    assert not isinstance(actual.variables["x"].data, ureg.Quantity)
+
+
+def test_sel_multiindex_partial_units():
+    midx = pd.MultiIndex.from_product([[1, 2], [10, 20]], names=["a", "b"])
+    wrapped = PandasMultiIndex(midx, dim="x")
+    index = PintIndex(
+        index=wrapped,
+        units={"x": None, "a": ureg.Unit("m"), "b": None},
+    )
+
+    # Selecting the quantified level leaves an unquantified PandasIndex
+    actual_unquantified = index.sel({"a": ureg.Quantity(100, "cm")})
+    assert isinstance(actual_unquantified.indexes["b"], PandasIndex)
+    assert not isinstance(actual_unquantified.indexes["b"], PintIndex)
+    assert not isinstance(actual_unquantified.variables["b"].data, ureg.Quantity)
+    assert actual_unquantified.variables["a"].equals(
+        xr.Variable((), ureg.Quantity(1.0, "m"))
+    )
+
+    # Selecting the unquantified level leaves a quantified PintIndex
+    actual_quantified = index.sel({"b": 10})
+    assert isinstance(actual_quantified.indexes["a"], PintIndex)
+    assert actual_quantified.indexes["a"].units == {"a": ureg.Unit("m")}
+    assert actual_quantified.variables["a"].equals(
+        xr.Variable("a", ureg.Quantity([1, 2], "m"))
+    )
+    assert not isinstance(actual_quantified.variables["b"].data, ureg.Quantity)
+
+
+def test_sel_multiindex_dataset_roundtrip():
+    midx = pd.MultiIndex.from_product(
+        [[1, 2], [10, 20], [100, 200]], names=["a", "b", "c"]
+    )
+    ds = xr.Dataset(
+        {"data": ("x", np.arange(8))},
+        coords=xr.Coordinates.from_pandas_multiindex(midx, "x"),
+    ).pint.quantify(data="K", a="m", b="s", c="kg")
+
+    selected = ds.sel(a=ureg.Quantity(100, "cm")).sel(b=ureg.Quantity(20_000, "ms"))
+
+    expected = xr.Dataset(
+        {"data": ("c", [2, 3])},
+        coords={
+            "c": ("c", [100, 200]),
+            "a": ((), 1.0),
+            "b": ((), 20.0),
+        },
+    ).pint.quantify(data="K", a="m", b="s", c="kg")
+
+    assert isinstance(selected.xindexes["c"], PintIndex)
+    assert_identical(selected, expected)
+
+    dropped = ds.sel(a=ureg.Quantity(100, "cm"), drop=True).sel(
+        b=ureg.Quantity(20_000, "ms"), drop=True
+    )
+    assert isinstance(dropped.xindexes["c"], PintIndex)
+    assert_identical(dropped, expected.drop_vars(["a", "b"]))
 
 
 @pytest.mark.parametrize(
