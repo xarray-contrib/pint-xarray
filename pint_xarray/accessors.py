@@ -7,6 +7,7 @@ from xarray import register_dataarray_accessor, register_dataset_accessor
 from xarray.core.dtypes import NA
 
 from pint_xarray import conversion
+from pint_xarray.compat import call_on_dataset
 from pint_xarray.conversion import no_unit_values
 from pint_xarray.errors import create_exception_group
 
@@ -139,6 +140,51 @@ def _decide_units(units, registry, unit_attribute):
     else:
         units = registry.parse_units(units)
     return units
+
+
+def _like_indexer_units(obj, other, *, interp=False):
+    dims = set(obj.dims)
+    units = conversion.extract_units(other.coords.to_dataset())
+    indexer_units = {}
+    for _, coords in other.xindexes.group_by_index():
+        if interp:
+            # xarray interpolates along single dimension coordinates only.
+            if len(coords) != 1 or dims.isdisjoint(coords):
+                continue
+        elif not all(dims.issuperset(var.dims) for var in coords.values()):
+            # reindex_like also uses auxiliary indexes on shared dimensions.
+            continue
+
+        indexer_units.update({name: units.get(name) for name in coords})
+
+    return indexer_units
+
+
+def _apply_like(obj, other, operation, **kwargs):
+    indexer_units = _like_indexer_units(obj, other, interp=operation == "interp_like")
+
+    # A DataArray can share its name with a coordinate. Keep the data under
+    # a separate key while working with units, but pass the original name
+    # to xarray (e.g. for a fill_value mapping).
+    data_name = object()
+    converted = call_on_dataset(
+        conversion.convert_units, obj, name=data_name, units=indexer_units
+    )
+    units = call_on_dataset(conversion.extract_units, converted, name=data_name)
+    stripped = conversion.strip_units(converted)
+    result = getattr(stripped, operation)(conversion.strip_units(other), **kwargs)
+
+    # An unlabeled dimension may acquire an index from the other object.
+    # Dataset.interp_like can leave its variable among the data variables.
+    new_indexes = set(result.xindexes) - set(obj.coords)
+    if missing := new_indexes - set(result.coords):
+        result = result.set_coords(missing)
+    for name in new_indexes:
+        unit = indexer_units.get(name)
+        if isinstance(unit, Unit):
+            units[name] = unit
+
+    return call_on_dataset(conversion.attach_units, result, name=data_name, units=units)
 
 
 class DatasetLocIndexer:
@@ -683,24 +729,16 @@ class PintDataArrayAccessor:
         xarray.DataArray.pint.reindex
         xarray.DataArray.reindex_like
         """
-        indexer_units = conversion.extract_units(other)
-
-        converted = conversion.convert_units(self.da, indexer_units)
-        units = conversion.extract_units(converted)
-        stripped = conversion.strip_units(converted)
-        stripped_other = conversion.strip_units(other)
-
-        # TODO: handle tolerance
-        # TODO: handle fill_value
-
-        reindexed = stripped.reindex_like(
-            stripped_other,
+        # TODO: handle tolerance and fill_value
+        return _apply_like(
+            self.da,
+            other,
+            "reindex_like",
             method=method,
             tolerance=tolerance,
             copy=copy,
             fill_value=fill_value,
         )
-        return conversion.attach_units(reindexed, units)
 
     def interp(
         self,
@@ -764,19 +802,14 @@ class PintDataArrayAccessor:
         xarray.DataArray.pint.interp
         xarray.DataArray.interp_like
         """
-        indexer_units = conversion.extract_units(other)
-
-        converted = conversion.convert_units(self.da, indexer_units)
-        units = conversion.extract_units(converted)
-        stripped = conversion.strip_units(converted)
-        stripped_other = conversion.strip_units(other)
-        interpolated = stripped.interp_like(
-            stripped_other,
+        return _apply_like(
+            self.da,
+            other,
+            "interp_like",
             method=method,
             assume_sorted=assume_sorted,
             kwargs=kwargs,
         )
-        return conversion.attach_units(interpolated, units)
 
     def sel(
         self, indexers=None, method=None, tolerance=None, drop=False, **indexers_kwargs
@@ -1452,24 +1485,16 @@ class PintDatasetAccessor:
         xarray.Dataset.pint.reindex
         xarray.Dataset.reindex_like
         """
-        indexer_units = conversion.extract_units(other)
-
-        converted = conversion.convert_units(self.ds, indexer_units)
-        units = conversion.extract_units(converted)
-        stripped = conversion.strip_units(converted)
-        stripped_other = conversion.strip_units(other)
-
-        # TODO: handle tolerance
-        # TODO: handle fill_value
-
-        reindexed = stripped.reindex_like(
-            stripped_other,
+        # TODO: handle tolerance and fill_value
+        return _apply_like(
+            self.ds,
+            other,
+            "reindex_like",
             method=method,
             tolerance=tolerance,
             copy=copy,
             fill_value=fill_value,
         )
-        return conversion.attach_units(reindexed, units)
 
     def interp(
         self,
@@ -1533,19 +1558,14 @@ class PintDatasetAccessor:
         xarray.Dataset.pint.interp
         xarray.Dataset.interp_like
         """
-        indexer_units = conversion.extract_units(other)
-
-        converted = conversion.convert_units(self.ds, indexer_units)
-        units = conversion.extract_units(converted)
-        stripped = conversion.strip_units(converted)
-        stripped_other = conversion.strip_units(other)
-        interpolated = stripped.interp_like(
-            stripped_other,
+        return _apply_like(
+            self.ds,
+            other,
+            "interp_like",
             method=method,
             assume_sorted=assume_sorted,
             kwargs=kwargs,
         )
-        return conversion.attach_units(interpolated, units)
 
     def sel(
         self, indexers=None, method=None, tolerance=None, drop=False, **indexers_kwargs
