@@ -480,6 +480,7 @@ class PintDataArrayAccessor:
 
     @property
     def registry(self):
+        """the unit registry of the data or :py:obj:`None` if not a quantity."""
         # TODO is this a bad idea? (see GH issue #1071 in pint)
         return getattr(self.da.data, "_REGISTRY", None)
 
