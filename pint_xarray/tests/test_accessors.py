@@ -1515,6 +1515,90 @@ def test_reindex_like(obj, units, other, other_units, expected, expected_units, 
         assert_identical(actual, expected_)
 
 
+@pytest.mark.parametrize(
+    "method", ["reindex_like", pytest.param("interp_like", marks=requires_scipy)]
+)
+@pytest.mark.parametrize("as_dataset", [False, True])
+def test_like_only_converts_indexes(method, as_dataset):
+    obj = xr.DataArray(
+        [100.0, 200.0, 300.0],
+        dims="x",
+        coords={"x": [0.0, 1.0, 2.0], "aux": ("x", [1.0, 2.0, 3.0])},
+        name="a",
+    ).pint.quantify({"a": "cm", "x": "s", "aux": "kg"})
+    other = xr.DataArray(
+        [0.0, 0.0],
+        dims="x",
+        coords={"x": [0.0, 2000.0], "aux": ("x", [0.0, 0.0])},
+        name="a",
+    ).pint.quantify({"a": "V", "x": "ms", "aux": "g"})
+    if as_dataset:
+        obj = obj.to_dataset()
+        other = other.to_dataset()
+
+    actual = getattr(obj.pint, method)(other)
+    expected = obj.isel(x=[0, 2]).pint.to(x=unit_registry.ms)
+    assert_units_equal(actual, expected)
+    assert_identical(actual, expected)
+
+
+@pytest.mark.parametrize(
+    "method", ["reindex_like", pytest.param("interp_like", marks=requires_scipy)]
+)
+def test_like_array_named_after_coordinate(method):
+    obj = xr.DataArray(
+        [1.0, 2.0, 3.0], coords={"x": [0.0, 1.0, 2.0]}, name="a"
+    ).pint.quantify({"a": "cm", "x": "s"})
+    other = xr.DataArray(
+        [0.0, 0.0], coords={"x": [0.0, 2000.0]}, name="b"
+    ).pint.quantify({"b": "V", "x": "ms"})
+
+    actual = getattr(obj.rename("x").pint, method)(other.rename("x"))
+
+    assert actual.name == "x"
+    assert_identical(actual.rename("a"), obj.isel(x=[0, 2]).pint.to(x=unit_registry.ms))
+    assert actual.pint.units == unit_registry.cm
+    assert actual.x.pint.units == unit_registry.ms
+
+
+@pytest.mark.parametrize(
+    "method", ["reindex_like", pytest.param("interp_like", marks=requires_scipy)]
+)
+@pytest.mark.parametrize("as_dataset", [False, True])
+def test_like_new_index(method, as_dataset):
+    obj = xr.DataArray([1.0, 2.0], dims="x", name="a").pint.quantify(a="cm")
+    other = xr.Dataset(coords={"x": [0.0, 1.0]}).pint.quantify(x="ms")
+    if as_dataset:
+        obj = obj.to_dataset()
+
+    actual = getattr(obj.pint, method)(other)
+
+    assert_identical(actual.x, other.x)
+    assert_units_equal(actual.x, other.x)
+    assert_identical(actual.drop_vars("x"), obj)
+
+
+@requires_scipy
+def test_like_auxiliary_index():
+    obj = xr.DataArray(
+        [1.0, 2.0], dims="x", coords={"time": ("x", [0.0, 1.0])}
+    ).pint.quantify(time="s")
+    other = (
+        xr.Dataset(coords={"time": ("x", [500.0, 1000.0])})
+        .set_xindex("time")
+        .pint.quantify(time="ms")
+    )
+
+    # interp_like only uses dimension coordinates. reindex_like also
+    # takes the new auxiliary index, including its units.
+    interpolated = obj.pint.interp_like(other)
+    assert_units_equal(interpolated, obj)
+    assert_identical(interpolated, obj)
+    reindexed = obj.pint.reindex_like(other)
+    assert_units_equal(reindexed.time, other.time)
+    assert_identical(reindexed.time, other.time)
+
+
 @requires_scipy
 @pytest.mark.parametrize(
     ["obj", "units", "indexers", "expected", "expected_units", "error", "kwargs"],
@@ -1799,6 +1883,18 @@ def test_interp(obj, units, indexers, expected, expected_units, error, kwargs):
             {"a": "kg"},
             None,
             id="DataArray-data units",
+        ),
+        pytest.param(
+            xr.DataArray([1.0, 3.0], dims="x", coords={"x": [0.0, 1.0]}).drop_indexes(
+                "x"
+            ),
+            {"x": "s"},
+            xr.Dataset(coords={"x": [500.0]}),
+            {"x": "ms"},
+            xr.DataArray([2.0], dims="x", coords={"x": [500.0]}),
+            {"x": "ms"},
+            None,
+            id="DataArray-unindexed dimension coordinate",
         ),
     ),
 )

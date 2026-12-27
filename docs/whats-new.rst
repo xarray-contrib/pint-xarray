@@ -4,6 +4,11 @@ What's new
 ==========
 0.6.2 (*unreleased*)
 --------------------
+- Limit unit conversions in ``.pint.interp_like`` and ``.pint.reindex_like``
+  to the indexes used by each operation. Variables with matching names no
+  longer trigger unrelated conversions. New indexes keep their units when
+  added to unlabeled dimensions.
+  By `cheezeeerd <https://github.com/cheezeeerd>`_.
 
 0.6.1 (23 Mar 2026)
 -------------------
