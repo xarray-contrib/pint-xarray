@@ -4,6 +4,7 @@ What's new
 ==========
 0.6.2 (*unreleased*)
 --------------------
+- Keep the units of labels when assigning through ``.pint.loc`` on quantified coordinates.
 
 0.6.1 (23 Mar 2026)
 -------------------
