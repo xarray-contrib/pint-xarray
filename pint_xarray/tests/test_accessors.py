@@ -1031,6 +1031,21 @@ def test_loc_setitem(obj, indexers, values, expected, error):
         assert_identical(obj, expected)
 
 
+def test_loc_setitem_quantified_and_plain_coordinates():
+    obj = xr.DataArray(
+        [[0, 1], [2, 3], [4, 5]],
+        dims=("x", "y"),
+        coords={"x": [10, 20, 30], "y": [60, 120]},
+    ).pint.quantify({"x": "m"})
+    obj.coords["y"].attrs["units"] = unit_registry.Unit("s")
+
+    obj.pint.loc[{"x": Quantity(2000, "cm"), "y": Quantity(1, "min")}] = -1
+
+    assert_array_equal(obj.data, [[0, 1], [-1, 3], [4, 5]])
+    assert obj.coords["x"].pint.units == unit_registry.m
+    assert obj.coords["y"].attrs["units"] == unit_registry.s
+
+
 @pytest.mark.parametrize(
     ["obj", "indexers", "expected", "error"],
     (

@@ -8,7 +8,8 @@ from xarray.core.dtypes import NA
 
 from pint_xarray import conversion
 from pint_xarray.conversion import no_unit_values
-from pint_xarray.errors import create_exception_group
+from pint_xarray.errors import PintExceptionGroup, create_exception_group
+from pint_xarray.index import PintIndex
 
 _default = object()
 
@@ -208,6 +209,16 @@ class DataArrayLocIndexer:
         if not is_dict_like(indexers):
             raise NotImplementedError("pandas-style indexing is not supported, yet")
 
+        # PintIndex handles unit conversion itself. Keep units on its labels
+        # and only convert and strip labels for the ordinary indexes.
+        pint_indexers = {}
+        plain_indexers = {}
+        for name, indexer in indexers.items():
+            if isinstance(self.da.xindexes.get(name), PintIndex):
+                pint_indexers[name] = indexer
+            else:
+                plain_indexers[name] = indexer
+
         dims = self.da.dims
         unit_attrs = conversion.extract_unit_attributes(self.da)
         index_units = {
@@ -216,13 +227,15 @@ class DataArrayLocIndexer:
 
         # convert the indexers to the index units
         try:
-            converted = conversion.convert_indexer_units(indexers, index_units)
+            converted = conversion.convert_indexer_units(plain_indexers, index_units)
         except ValueError as e:
             raise KeyError(*e.args) from e
 
-        # index
-        stripped_indexers = conversion.strip_indexer_units(converted)
-        self.da.loc[stripped_indexers] = values
+        labels = conversion.strip_indexer_units(converted) | pint_indexers
+        try:
+            self.da.loc[labels] = values
+        except PintExceptionGroup as e:
+            raise KeyError(*e.args) from e
 
 
 @register_dataarray_accessor("pint")
